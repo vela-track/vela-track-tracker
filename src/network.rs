@@ -5,9 +5,9 @@ use esp_hal::rng::Rng;
 use esp_radio::wifi::{
     AuthenticationMethodConfig, Config as WifiConfig, Interface, WifiController, sta::StationConfig,
 };
-use log::{debug, error, info};
 
 use crate::mk_static;
+use defmt::{debug, error, info};
 
 const SSID: &str = env!("SSID");
 const PASSWORD: &str = env!("PASSWORD");
@@ -63,7 +63,7 @@ pub async fn connection(mut controller: WifiController<'static>) {
         match controller.connect_async().await {
             Ok(_) => info!("wifi connected!"),
             Err(e) => {
-                error!("failed to connect to wifi: {e:?}");
+                error!("failed to connect to wifi: {}", e);
                 Timer::after(Duration::from_millis(5000)).await
             }
         }

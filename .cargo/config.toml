@@ -7,6 +7,7 @@ runner = "espflash flash --monitor --chip esp32"
 [build]
 rustflags = [
   "-C", "link-arg=-nostartfiles",
+  "-C", "link-arg=-Tdefmt.x",
 ]
 
 target = "xtensa-esp32-none-elf"

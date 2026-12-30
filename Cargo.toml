@@ -9,27 +9,13 @@ name = "vela-tracker"
 path = "./src/bin/main.rs"
 
 [dependencies]
-esp-hal = { version = "~1.2.2", features = ["esp32", "log-04", "unstable"] }
+esp-hal = { version = "~1.2.2", features = ["defmt", "esp32", "unstable"] }
 
-esp-rtos = { version = "0.4.0", features = [
-  "embassy",
-  "esp-alloc",
-  "esp-radio",
-  "esp32",
-  "log-04",
-] }
+esp-rtos = { version = "0.4.0", features = ["defmt", "embassy", "esp-alloc", "esp-radio", "esp32"] }
 
-esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32", "log-04"] }
-log                    = "0.4.27"
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["defmt", "esp32"] }
 
-embassy-net = { version = "0.9.1", features = [
-  "dhcpv4",
-  "dns",
-  "log",
-  "medium-ethernet",
-  "tcp",
-  "udp",
-] }
+embassy-net = { version = "0.9.1", features = ["defmt", "dhcpv4", "dns", "medium-ethernet", "tcp", "udp"] }
 embedded-io = "0.7.1"
 embedded-io-async = "0.7.0"
 esp-alloc = { version = "0.11.0", features = ["esp32"] }
@@ -38,41 +24,24 @@ esp-backtrace = { version = "0.20.0", features = [
   "panic-handler",
   "println",
 ] }
-esp-println = { version = "0.18.0", features = ["esp32", "log-04"] }
+esp-println = { version = "0.18.0", default-features = false, features = ["defmt-espflash", "esp32", "uart"] }
 # for more networking protocol support see https://crates.io/crates/edge-net
-embassy-executor = { version = "0.10.0", features = ["log"] }
+embassy-executor = { version = "0.10.0", features = ["defmt"] }
 embassy-sync = "0.8.0"
-embassy-time = { version = "0.5.0", features = ["log"] }
-esp-radio = { version = "1.0.0-beta.1", features = [
-  "esp-alloc",
-  "esp32",
-  "log-04",
-  "unstable",
-  "wifi",
-] }
-smoltcp = { version = "0.14.0", default-features = false, features = [
-  "log",
-  "medium-ethernet",
-  "multicast",
-  "proto-dhcpv4",
-  "proto-dns",
-  "proto-ipv4",
-  "socket-dns",
-  "socket-icmp",
-  "socket-raw",
-  "socket-tcp",
-  "socket-udp",
-] }
+embassy-time = { version = "0.5.0", features = ["defmt"] }
+esp-radio = { version = "1.0.0-beta.1", features = ["defmt", "esp-alloc", "esp32", "unstable", "wifi"] }
+smoltcp = { version = "0.14.0", default-features = false, features = ["defmt", "medium-ethernet", "multicast", "proto-dhcpv4", "proto-dns", "proto-ipv4", "socket-dns", "socket-icmp", "socket-raw", "socket-tcp", "socket-udp"] }
 
-nmea = { version = "0.8.0", default-features = false, features = ["GGA", "GSA", "GST", "RMC", "VTG"] }
-heapless = "0.9.4"
+nmea = { version = "0.8.0", default-features = false, features = ["GGA", "GNSS", "GSA", "GST", "RMC", "VTG", "defmt"] }
+heapless = { version = "0.9.4", features = ["defmt"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 
 critical-section = "1.2.0"
 static_cell      = "2.1.1"
-rust-mqtt = { version = "0.6.0", default-features = false, features = ["v5", "bump"] }
-embedded-tls = { version = "0.19.0", default-features = false }
+rust-mqtt = { version = "0.6.0", default-features = false, features = ["v5", "bump", "defmt"] }
+embedded-tls = { version = "0.19.0", default-features = false, features = ["defmt"] }
 rand_core = "0.6.4"
+defmt = { version = "1.2.0", features = ["encoding-rzcobs"] }
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
