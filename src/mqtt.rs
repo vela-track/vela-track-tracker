@@ -14,6 +14,7 @@ use rust_mqtt::{
     config::{KeepAlive, SessionExpiryInterval},
     types::{MqttBinary, MqttString, TopicName},
 };
+use static_cell::StaticCell;
 use zerocopy::IntoBytes;
 
 use crate::gps::GPS_CHANNEL;
@@ -25,6 +26,11 @@ const MQTT_PASS: &str = env!("MQTT_PASS");
 const GPS_TOPIC: &str = concat!("frota/", env!("BOAT_ID"), "/gps");
 const STATUS_TOPIC: &str = concat!("frota/", env!("BOAT_ID"), "/status");
 const CLIENT_ID: &str = concat!("vela-track-", env!("BOAT_ID"));
+
+static TCP_RX_BUF: StaticCell<[u8; 4096]> = StaticCell::new();
+static TCP_TX_BUF: StaticCell<[u8; 1024]> = StaticCell::new();
+static TLS_READ_BUF: StaticCell<[u8; 16640]> = StaticCell::new();
+static TLS_WRITE_BUF: StaticCell<[u8; 2048]> = StaticCell::new();
 
 // Gerador aleatório compatível com rand_core para o embedded-tls
 struct EspRngWrapper(Rng);
@@ -50,12 +56,13 @@ impl rand_core::CryptoRng for EspRngWrapper {}
 #[embassy_executor::task]
 pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
     let receiver = GPS_CHANNEL.receiver();
-    let mut rx_buffer = [0; 4096];
-    let mut tx_buffer = [0; 4096];
+    let tcp_rx_buf = TCP_RX_BUF.init([0u8; 4096]);
+    let tcp_tx_buf = TCP_TX_BUF.init([0u8; 1024]);
 
-    // Buffers necessários para os records TLS (16 KB é o tamanho máximo de um record TLS)
-    let mut tls_read_buf = [0; 16384];
-    let mut tls_write_buf = [0; 16384];
+    // Buffers required for TLS records
+    // 16.6 KB is the maximum size of a TLS record + headers/overhead
+    let tls_read_buf = TLS_READ_BUF.init([0u8; 16640]);
+    let tls_write_buf = TLS_WRITE_BUF.init([0u8; 2048]);
 
     loop {
         debug!("waiting for WiFi link to come up...");
@@ -102,7 +109,7 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
             },
         };
 
-        let mut socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
+        let mut socket = TcpSocket::new(stack, tcp_rx_buf, tcp_tx_buf);
         socket.set_timeout(Some(embassy_time::Duration::from_secs(10)));
 
         let remote_endpoint = (address, port);
@@ -119,7 +126,7 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
             .with_server_name(MQTT_HOST)
             .enable_rsa_signatures();
 
-        let mut tls_conn = TlsConnection::new(socket, &mut tls_read_buf, &mut tls_write_buf);
+        let mut tls_conn = TlsConnection::new(socket, tls_read_buf, tls_write_buf);
 
         let tls_rng = EspRngWrapper(rng);
 
