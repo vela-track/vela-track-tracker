@@ -6,16 +6,15 @@ use embassy_sync::{
 };
 use esp_hal::{
     Async,
-    gpio::interconnect::{PeripheralInput, PeripheralOutput},
-    uart::{self, Instance, Uart},
+    gpio::{Input, InputConfig, InputPin, Pull, interconnect::PeripheralOutput},
+    uart::{self, Instance, RxError, Uart},
 };
 use heapless::string::String;
-use log::{debug, error, info};
 use nmea::{
     ParseResult,
     sentences::{
-        FixType, GgaData, GsaData, GstData, RmcData, VtgData, gnss_type::GnssSystemId,
-        gsa::GsaMode2, rmc::RmcStatusOfFix,
+        FixType, GgaData, GllData, GsaData, GstData, GsvData, RmcData, TxtData, VtgData,
+        gnss_type::GnssSystemId, gsa::GsaMode2, rmc::RmcStatusOfFix,
     },
 };
 use zerocopy::{
@@ -128,7 +127,7 @@ impl GPSReader {
         uart_gps: &mut Uart<'_, Async>,
         sender: Sender<'_, CriticalSectionRawMutex, GpsData, N>,
     ) {
-        let mut rx_buf = [0u8; 64];
+        let mut rx_buf = [0u8; 128];
 
         match uart_gps.read_async(&mut rx_buf).await {
             Ok(bytes_read) => {
@@ -140,6 +139,9 @@ impl GPSReader {
                             Ok(ParseResult::GSA(gsa)) => self.observe_gsa(&gsa),
                             Ok(ParseResult::GST(gst)) => self.observe_gst(&gst),
                             Ok(ParseResult::VTG(vtg)) => self.observe_vtg(&vtg),
+                            Ok(ParseResult::GLL(gll)) => self.observe_gll(&gll),
+                            Ok(ParseResult::GSV(gsv)) => self.observe_gsv(&gsv),
+                            Ok(ParseResult::TXT(txt)) => self.observe_txt(&txt),
                             Ok(ParseResult::RMC(rmc)) => {
                                 if let Some(payload) = self.publish_rmc(&rmc) {
                                     if sender.try_send(payload).is_err() {
@@ -157,6 +159,10 @@ impl GPSReader {
                         let _ = self.nmea_line.push(c);
                     }
                 }
+            }
+            Err(RxError::FifoOverflowed | RxError::FrameFormatViolated) => {
+                warn!("GPS UART RX glitch/overflow (discarding partial line)");
+                self.nmea_line.clear();
             }
             Err(e) => {
                 error!("UART read error: {}", e);
@@ -205,6 +211,18 @@ impl GPSReader {
             self.vtg_speed_knots = Some(speed_knots);
         }
         trace!("vtg={}", vtg);
+    }
+
+    fn observe_gll(&mut self, gll: &GllData) {
+        trace!("gll={}", gll);
+    }
+
+    fn observe_gsv(&mut self, gsv: &GsvData) {
+        trace!("gsv={}", gsv);
+    }
+
+    fn observe_txt(&mut self, txt: &TxtData) {
+        trace!("txt={}", txt);
     }
 
     fn publish_rmc(&mut self, rmc: &RmcData) -> Option<GpsData> {
@@ -321,22 +339,26 @@ fn normalize_course(degrees: f32) -> f32 {
 
 pub async fn start_gps(
     uart_hal: impl Instance + 'static,
-    rx: impl PeripheralInput<'static>,
-    tx: impl PeripheralOutput<'static>,
+    rx_pin: impl InputPin + 'static,
+    tx_pin: impl PeripheralOutput<'static>,
     baudrate: u32,
     spawner: &Spawner,
 ) {
+    // Prevents the RX pin (GPIO16) from floating and generating a flood of interrupts
+    // before the GPS module becomes active
+    let rx_pullup = Input::new(rx_pin, InputConfig::default().with_pull(Pull::Up));
+
     let uart_gps = Uart::new(uart_hal, uart::Config::default().with_baudrate(baudrate))
         .expect("failed to create uart_gps")
-        .with_rx(rx)
-        .with_tx(tx)
+        .with_rx(rx_pullup.peripheral_input())
+        .with_tx(tx_pin)
         .into_async();
 
-    spawner.spawn(gps_producer_task(uart_gps).expect("failed to spawn GPS task"));
+    spawner.spawn(gps_producer_task(rx_pullup, uart_gps).expect("failed to spawn GPS task"));
 }
 
 #[embassy_executor::task]
-pub async fn gps_producer_task(mut uart_gps: Uart<'static, Async>) {
+pub async fn gps_producer_task(_rx_pullup: Input<'static>, mut uart_gps: Uart<'static, Async>) {
     let mut reader = GPSReader::new();
     let sender = GPS_CHANNEL.sender();
 
