@@ -10,7 +10,7 @@
 use embassy_executor::Spawner;
 use esp_backtrace as _;
 use esp_hal::{clock::CpuClock, rng::Rng, timer::timg::TimerGroup};
-use log::info;
+use esp_println as _;
 
 use vela_tracker as lib;
 
@@ -26,11 +26,6 @@ esp_bootloader_esp_idf::esp_app_desc!();
 )]
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    // generator version: 2.0.0
-    // generator parameters: -o esp32 -o esp32-wroom-32 -o unstable-hal -o alloc -o embassy -o wifi -o log -o esp-backtrace -o ci -o agents -o neovim-rustaceanvim -o esp
-
-    esp_println::logger::init_logger_from_env();
-
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
     let peripherals = esp_hal::init(config);
 
@@ -55,12 +50,6 @@ async fn main(spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
-    info!("embassy initialized!");
-
-    let rng = Rng::new();
-
-    let stack = lib::network::start_wifi(peripherals.WIFI, &rng, &spawner).await;
-
     // Configure UART2 on GPIO16 (RX) and GPIO17 (TX) 9600 bps
     lib::gps::start_gps(
         peripherals.UART2,
@@ -71,6 +60,8 @@ async fn main(spawner: Spawner) -> ! {
     )
     .await;
 
+    let rng = Rng::new();
+    let stack = lib::network::start_wifi(peripherals.WIFI, &rng, &spawner).await;
     spawner.spawn(lib::mqtt::mqtt_task(stack, rng).expect("failed to spawn MQTT task"));
 
     loop {

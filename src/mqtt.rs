@@ -1,9 +1,9 @@
 use core::num::NonZero;
+use defmt::{debug, error, info, warn};
 use embassy_net::{IpAddress, Ipv4Address, Stack, dns::DnsQueryType, tcp::TcpSocket};
 use embassy_time::{Duration, Timer};
 use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext, UnsecureProvider};
 use esp_hal::rng::Rng;
-use log::{debug, error, info, warn};
 use rust_mqtt::{
     Bytes,
     buffer::BumpBuffer,
@@ -67,7 +67,7 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
         debug!("waiting to get IP address...");
         loop {
             if let Some(config) = stack.config_v4() {
-                debug!("got IP: {}", config.address);
+                debug!("got IP: {:?}", config.address);
                 break;
             }
             Timer::after(Duration::from_millis(500)).await;
@@ -90,12 +90,12 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
             Err(_) => match stack.dns_query(MQTT_HOST, DnsQueryType::A).await {
                 Ok(addresses) if !addresses.is_empty() => addresses[0],
                 Ok(_) => {
-                    error!("DNS query returned no addresses for {}", MQTT_HOST);
+                    error!("DNS query returned no addresses for {=str}", MQTT_HOST);
                     Timer::after(Duration::from_secs(5)).await;
                     continue;
                 }
                 Err(e) => {
-                    error!("DNS lookup error: {e:?}");
+                    error!("DNS lookup error: {}", e);
                     Timer::after(Duration::from_secs(5)).await;
                     continue;
                 }
@@ -106,9 +106,9 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
         socket.set_timeout(Some(embassy_time::Duration::from_secs(10)));
 
         let remote_endpoint = (address, port);
-        debug!("connecting TCP to {}:{}...", MQTT_HOST, port);
+        debug!("connecting TCP to {=str}:{=u16}...", MQTT_HOST, port);
         if let Err(e) = socket.connect(remote_endpoint).await {
-            error!("TCP connect error: {:?}", e);
+            error!("TCP connect error: {}", e);
             Timer::after(Duration::from_secs(5)).await;
             continue;
         }
@@ -132,7 +132,7 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
             ))
             .await
         {
-            error!("TLS handshake error: {:?}", e);
+            error!("TLS handshake error: {}", e);
             Timer::after(Duration::from_secs(5)).await;
             continue;
         }
@@ -175,11 +175,14 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
             .connect(tls_conn, &connect_options, Some(client_id))
             .await
         {
-            error!("MQTT connect error: {:?}", e);
+            error!("MQTT connect error: {}", e);
             Timer::after(Duration::from_secs(5)).await;
             continue;
         }
-        info!("EMQX broker connected via TLS! Client ID: {}", CLIENT_ID);
+        info!(
+            "EMQX broker connected via TLS! Client ID: {=str}",
+            CLIENT_ID
+        );
 
         // Publica "online" (retido) no tópico de status logo após conectar
         let status_topic =
@@ -192,7 +195,7 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
             .publish(&status_pub_options, Bytes::from(b"online".as_slice()))
             .await
         {
-            error!("Failed to publish online status: {:?}", e);
+            error!("Failed to publish online status: {}", e);
             continue;
         }
 
@@ -210,20 +213,20 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
 
             let payload = receiver.receive().await;
             info!(
-                "location: {:.6},{:.6} | velocity: {:.1} kn | course: {:.0}/{:.0} | satellites: {} HDOP: {:.1}",
-                payload.lat,
-                payload.lon,
-                payload.speed_knots,
-                payload.true_course,
-                payload.magnetic_course,
+                "location: {=f64},{=f64} | velocity: {=f32} kn | course: {=f32}/{=f32} | satellites: {=u8} HDOP: {=f32}",
+                payload.lat.get(),
+                payload.lon.get(),
+                payload.speed_knots.get(),
+                payload.true_course.get(),
+                payload.magnetic_course.get(),
                 payload.satellites,
-                payload.hdop,
+                payload.hdop.get(),
             );
             if let Err(e) = client
                 .publish(&publish_options, Bytes::from(payload.as_bytes()))
                 .await
             {
-                error!("MQTT publish error: {:?}", e);
+                error!("MQTT publish error: {}", e);
                 break;
             }
         }

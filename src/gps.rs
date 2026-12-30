@@ -1,3 +1,4 @@
+use defmt::{debug, error, info, trace, warn};
 use embassy_executor::Spawner;
 use embassy_sync::{
     blocking_mutex::raw::CriticalSectionRawMutex,
@@ -28,7 +29,7 @@ const MAX_HORIZONTAL_SD_M: f32 = 3.0;
 const LATCH_MISS_LIMIT: u8 = 2;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, IntoBytes, Immutable)]
+#[derive(Clone, Copy, IntoBytes, Immutable)]
 pub struct GpsData {
     pub lat: F64,
     pub lon: F64,
@@ -41,6 +42,7 @@ pub struct GpsData {
 
 pub static GPS_CHANNEL: Channel<CriticalSectionRawMutex, GpsData, 4> = Channel::new();
 
+#[derive(defmt::Format)]
 struct Latch {
     open: bool,
     fresh: bool,
@@ -141,12 +143,14 @@ impl GPSReader {
                             Ok(ParseResult::RMC(rmc)) => {
                                 if let Some(payload) = self.publish_rmc(&rmc) {
                                     if sender.try_send(payload).is_err() {
-                                        debug!("gps channel full, sample dropped");
+                                        trace!("gps channel full, sample dropped");
                                     }
                                 }
                             }
-                            Ok(other) => debug!("nmea ignored: {other:?}"),
-                            Err(e) => debug!("nmea parse: {e:?} line={}", self.nmea_line.as_str()),
+                            Ok(other) => warn!("nmea ignored: {}", other),
+                            Err(e) => {
+                                warn!("nmea parse: {} line={}", e, self.nmea_line)
+                            }
                         }
                         self.nmea_line.clear();
                     } else if c != '\r' {
@@ -155,7 +159,7 @@ impl GPSReader {
                 }
             }
             Err(e) => {
-                error!("UART read error: {:?}", e);
+                error!("UART read error: {}", e);
             }
         }
     }
@@ -167,10 +171,7 @@ impl GPSReader {
         self.satellites = gga.fix_satellites.unwrap_or(0).min(u32::from(u8::MAX)) as u8;
         let hdop_ok = gga.hdop.is_some_and(|hdop| hdop <= MAX_HDOP);
         self.gga.observe(hdop_ok && acceptable_fix(gga.fix_type));
-        debug!(
-            "gga fix={:?} hdop={:?} sats={} open={}",
-            gga.fix_type, gga.hdop, self.satellites, self.gga.open
-        );
+        trace!("gga={} sats={=u8}", gga, self.satellites);
     }
 
     fn observe_gsa(&mut self, gsa: &GsaData) {
@@ -182,14 +183,7 @@ impl GPSReader {
             self.gsa_bits &= !bit;
             self.gsa.set_open(self.gsa_bits != 0);
         }
-        debug!(
-            "gsa mode={:?} system={:?} talker={} bits={:#04x} open={}",
-            gsa.mode2,
-            gsa.system_id,
-            gsa.talker_id.as_str(),
-            self.gsa_bits,
-            self.gsa.open
-        );
+        trace!("gsa={} bits={=u8:#04x}", gsa, self.gsa_bits);
     }
 
     fn observe_gst(&mut self, gst: &GstData) {
@@ -200,10 +194,7 @@ impl GPSReader {
             _ => false,
         };
         self.gst.observe(accurate);
-        debug!(
-            "gst lat_sd={:?} lon_sd={:?} open={}",
-            gst.lat_sd, gst.long_sd, self.gst.open
-        );
+        trace!("gst={}", gst);
     }
 
     fn observe_vtg(&mut self, vtg: &VtgData) {
@@ -213,22 +204,19 @@ impl GPSReader {
         if let Some(speed_knots) = vtg.speed_over_ground {
             self.vtg_speed_knots = Some(speed_knots);
         }
-        debug!(
-            "vtg course={:?} sog={:?}",
-            vtg.true_course, vtg.speed_over_ground
-        );
+        trace!("vtg={}", vtg);
     }
 
     fn publish_rmc(&mut self, rmc: &RmcData) -> Option<GpsData> {
         if self.gga.age() {
-            debug!("gga latch expired");
+            trace!("gga latch expired");
         }
         if self.gsa.age() {
             self.gsa_bits = 0;
-            debug!("gsa latch expired");
+            trace!("gsa latch expired");
         }
         if self.gst.age() {
-            debug!("gst latch expired");
+            trace!("gst latch expired");
         }
 
         let status_ok = matches!(
@@ -236,7 +224,7 @@ impl GPSReader {
             RmcStatusOfFix::Autonomous | RmcStatusOfFix::Differential
         );
         let Some((lat, lon)) = rmc.lat.zip(rmc.lon) else {
-            debug!(
+            trace!(
                 "rmc dropped: missing position, status={:?}",
                 rmc.status_of_fix
             );
@@ -244,8 +232,8 @@ impl GPSReader {
         };
         let gst_blocks = self.gst.present && !self.gst.open;
         if !status_ok || !self.gga.open || !self.gsa.open || gst_blocks {
-            debug!(
-                "rmc dropped: status={:?} gga={} gsa={} gsa_bits={:#04x} gst_present={} gst_open={}",
+            trace!(
+                "rmc dropped: status={:?} gga={=bool} gsa={=bool} gsa_bits={=u8:#04x} gst_present={=bool} gst_open={=bool}",
                 rmc.status_of_fix,
                 self.gga.open,
                 self.gsa.open,
@@ -270,9 +258,9 @@ impl GPSReader {
 
         let true_course_deg = course_or_nan(true_course);
         let magnetic_course_deg = magnetic_course(true_course, rmc.magnetic_variation);
-        info!(
-            "rmc publish {:.6},{:.6} sog={raw_speed_knots:.2}->{speed_knots:.2} course={true_course_deg:.0}/{magnetic_course_deg:.0}",
-            lat, lon,
+        debug!(
+            "rmc publish {=f64},{=f64} sog={=f32}->{=f32} course={=f32}/{=f32}",
+            lat, lon, raw_speed_knots, speed_knots, true_course_deg, magnetic_course_deg,
         );
 
         Some(GpsData {
@@ -352,7 +340,7 @@ pub async fn gps_producer_task(mut uart_gps: Uart<'static, Async>) {
     let mut reader = GPSReader::new();
     let sender = GPS_CHANNEL.sender();
 
-    debug!("waiting for GPS signal from satellites...");
+    info!("waiting for GPS signal from satellites...");
     loop {
         reader.read_and_produce(&mut uart_gps, sender).await;
     }
