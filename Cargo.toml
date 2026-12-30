@@ -32,7 +32,7 @@ embassy-time = { version = "0.5.0", features = ["defmt"] }
 esp-radio = { version = "1.0.0-beta.1", features = ["defmt", "esp-alloc", "esp32", "unstable", "wifi"] }
 smoltcp = { version = "0.14.0", default-features = false, features = ["defmt", "medium-ethernet", "multicast", "proto-dhcpv4", "proto-dns", "proto-ipv4", "socket-dns", "socket-icmp", "socket-raw", "socket-tcp", "socket-udp"] }
 
-nmea = { version = "0.8.0", default-features = false, features = ["GGA", "GNSS", "GSA", "GST", "RMC", "VTG", "defmt"] }
+nmea = { version = "0.8.0", default-features = false, features = ["GGA", "RMC", "defmt"] }
 heapless = { version = "0.9.4", features = ["defmt"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 

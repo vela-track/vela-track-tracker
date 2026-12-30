@@ -202,7 +202,7 @@ pub async fn mqtt_task(stack: Stack<'static>, rng: Rng) {
             .publish(&status_pub_options, Bytes::from(b"online".as_slice()))
             .await
         {
-            error!("Failed to publish online status: {}", e);
+            error!("failed to publish online status: {}", e);
             continue;
         }
 

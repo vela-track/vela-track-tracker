@@ -4,6 +4,7 @@ use embassy_sync::{
     blocking_mutex::raw::CriticalSectionRawMutex,
     channel::{Channel, Sender},
 };
+use embassy_time::{Duration, Timer};
 use esp_hal::{
     Async,
     gpio::{Input, InputConfig, InputPin, Pull, interconnect::PeripheralOutput},
@@ -12,10 +13,7 @@ use esp_hal::{
 use heapless::string::String;
 use nmea::{
     ParseResult,
-    sentences::{
-        FixType, GgaData, GllData, GsaData, GstData, GsvData, RmcData, TxtData, VtgData,
-        gnss_type::GnssSystemId, gsa::GsaMode2, rmc::RmcStatusOfFix,
-    },
+    sentences::{FixType, GgaData, RmcData, rmc::RmcStatusOfFix},
 };
 use zerocopy::{
     Immutable, IntoBytes,
@@ -24,7 +22,7 @@ use zerocopy::{
 
 const MIN_SPEED_THRESHOLD_KNOTS: f32 = 1.35;
 const MAX_HDOP: f32 = 2.0;
-const MAX_HORIZONTAL_SD_M: f32 = 3.0;
+const MAX_SATELLITES: u32 = 4;
 const LATCH_MISS_LIMIT: u8 = 2;
 
 #[repr(C)]
@@ -68,14 +66,6 @@ impl Latch {
         self.present = true;
     }
 
-    /// Updates the gate without counting the sentence as a renewal.
-    fn set_open(&mut self, open: bool) {
-        self.open = open;
-        if !open {
-            self.present = false;
-        }
-    }
-
     /// A missing sentence still counts on the next RMC. A second miss closes it.
     /// Returns whether this call expired a sentence that was still in play.
     fn age(&mut self) -> bool {
@@ -99,12 +89,6 @@ pub struct GPSReader {
     satellites: u8,
     hdop: f32,
     gga: Latch,
-    gsa: Latch,
-    gst: Latch,
-    /// Constellations currently reporting a 3D fix. Bit 7 is an unknown system.
-    gsa_bits: u8,
-    vtg_true_course: Option<f32>,
-    vtg_speed_knots: Option<f32>,
 }
 
 impl GPSReader {
@@ -114,11 +98,6 @@ impl GPSReader {
             satellites: 0,
             hdop: 99.0,
             gga: Latch::closed(),
-            gsa: Latch::closed(),
-            gst: Latch::closed(),
-            gsa_bits: 0,
-            vtg_true_course: None,
-            vtg_speed_knots: None,
         }
     }
 
@@ -136,12 +115,6 @@ impl GPSReader {
                     if c == '\n' {
                         match nmea::parse_str(self.nmea_line.trim()) {
                             Ok(ParseResult::GGA(gga)) => self.observe_gga(&gga),
-                            Ok(ParseResult::GSA(gsa)) => self.observe_gsa(&gsa),
-                            Ok(ParseResult::GST(gst)) => self.observe_gst(&gst),
-                            Ok(ParseResult::VTG(vtg)) => self.observe_vtg(&vtg),
-                            Ok(ParseResult::GLL(gll)) => self.observe_gll(&gll),
-                            Ok(ParseResult::GSV(gsv)) => self.observe_gsv(&gsv),
-                            Ok(ParseResult::TXT(txt)) => self.observe_txt(&txt),
                             Ok(ParseResult::RMC(rmc)) => {
                                 if let Some(payload) = self.publish_rmc(&rmc) {
                                     if sender.try_send(payload).is_err() {
@@ -149,7 +122,7 @@ impl GPSReader {
                                     }
                                 }
                             }
-                            Ok(other) => warn!("nmea ignored: {}", other),
+                            Ok(other) => trace!("nmea ignored: {}", other),
                             Err(e) => {
                                 warn!("nmea parse: {} line={}", e, self.nmea_line)
                             }
@@ -174,99 +147,44 @@ impl GPSReader {
         if let Some(hdop) = gga.hdop {
             self.hdop = hdop;
         }
-        self.satellites = gga.fix_satellites.unwrap_or(0).min(u32::from(u8::MAX)) as u8;
+        if let Some(satellites) = gga.fix_satellites {
+            self.satellites = satellites as u8;
+        }
         let hdop_ok = gga.hdop.is_some_and(|hdop| hdop <= MAX_HDOP);
-        self.gga.observe(hdop_ok && acceptable_fix(gga.fix_type));
-        trace!("gga={} sats={=u8}", gga, self.satellites);
-    }
-
-    fn observe_gsa(&mut self, gsa: &GsaData) {
-        let bit = constellation_bit(gsa.system_id, gsa.talker_id.as_str());
-        if gsa.mode2 == GsaMode2::Fix3D {
-            self.gsa_bits |= bit;
-            self.gsa.observe(true);
-        } else {
-            self.gsa_bits &= !bit;
-            self.gsa.set_open(self.gsa_bits != 0);
-        }
-        trace!("gsa={} bits={=u8:#04x}", gsa, self.gsa_bits);
-    }
-
-    fn observe_gst(&mut self, gst: &GstData) {
-        let accurate = match (gst.lat_sd, gst.long_sd) {
-            (Some(lat_sd), Some(long_sd)) => {
-                lat_sd < MAX_HORIZONTAL_SD_M && long_sd < MAX_HORIZONTAL_SD_M
-            }
-            _ => false,
-        };
-        self.gst.observe(accurate);
-        trace!("gst={}", gst);
-    }
-
-    fn observe_vtg(&mut self, vtg: &VtgData) {
-        if let Some(true_course) = vtg.true_course {
-            self.vtg_true_course = Some(true_course);
-        }
-        if let Some(speed_knots) = vtg.speed_over_ground {
-            self.vtg_speed_knots = Some(speed_knots);
-        }
-        trace!("vtg={}", vtg);
-    }
-
-    fn observe_gll(&mut self, gll: &GllData) {
-        trace!("gll={}", gll);
-    }
-
-    fn observe_gsv(&mut self, gsv: &GsvData) {
-        trace!("gsv={}", gsv);
-    }
-
-    fn observe_txt(&mut self, txt: &TxtData) {
-        trace!("txt={}", txt);
+        let satellites_ok = gga
+            .fix_satellites
+            .is_some_and(|satellites| satellites >= MAX_SATELLITES);
+        let type_ok = acceptable_fix(gga.fix_type);
+        self.gga.observe(hdop_ok && satellites_ok && type_ok);
+        trace!("{}", gga);
     }
 
     fn publish_rmc(&mut self, rmc: &RmcData) -> Option<GpsData> {
         if self.gga.age() {
             trace!("gga latch expired");
         }
-        if self.gsa.age() {
-            self.gsa_bits = 0;
-            trace!("gsa latch expired");
-        }
-        if self.gst.age() {
-            trace!("gst latch expired");
+        if !self.gga.open {
+            trace!("rmc dropped: gga not open");
+            return None;
         }
 
         let status_ok = matches!(
             rmc.status_of_fix,
             RmcStatusOfFix::Autonomous | RmcStatusOfFix::Differential
         );
+        if !status_ok {
+            trace!("rmc dropped: status no OK, status={}", rmc.status_of_fix);
+            return None;
+        }
         let Some((lat, lon)) = rmc.lat.zip(rmc.lon) else {
             trace!(
-                "rmc dropped: missing position, status={:?}",
+                "rmc dropped: missing position, status={}",
                 rmc.status_of_fix
             );
             return None;
         };
-        let gst_blocks = self.gst.present && !self.gst.open;
-        if !status_ok || !self.gga.open || !self.gsa.open || gst_blocks {
-            trace!(
-                "rmc dropped: status={:?} gga={=bool} gsa={=bool} gsa_bits={=u8:#04x} gst_present={=bool} gst_open={=bool}",
-                rmc.status_of_fix,
-                self.gga.open,
-                self.gsa.open,
-                self.gsa_bits,
-                self.gst.present,
-                self.gst.open
-            );
-            return None;
-        }
 
-        let true_course = rmc.true_course.or(self.vtg_true_course);
-        let raw_speed_knots = rmc
-            .speed_over_ground
-            .or(self.vtg_speed_knots)
-            .unwrap_or(0.0);
+        let raw_speed_knots = rmc.speed_over_ground.unwrap_or(0.0);
         let speed_knots =
             if !raw_speed_knots.is_finite() || raw_speed_knots < MIN_SPEED_THRESHOLD_KNOTS {
                 0.0
@@ -274,8 +192,8 @@ impl GPSReader {
                 raw_speed_knots
             };
 
-        let true_course_deg = course_or_nan(true_course);
-        let magnetic_course_deg = magnetic_course(true_course, rmc.magnetic_variation);
+        let true_course_deg = course_or_nan(rmc.true_course);
+        let magnetic_course_deg = magnetic_course(rmc.true_course, rmc.magnetic_variation);
         debug!(
             "rmc publish {=f64},{=f64} sog={=f32}->{=f32} course={=f32}/{=f32}",
             lat, lon, raw_speed_knots, speed_knots, true_course_deg, magnetic_course_deg,
@@ -298,23 +216,6 @@ fn acceptable_fix(fix_type: Option<FixType>) -> bool {
         fix_type,
         Some(FixType::Gps | FixType::DGps | FixType::Pps | FixType::Rtk | FixType::FloatRtk)
     )
-}
-
-fn constellation_bit(system_id: Option<GnssSystemId>, talker_id: &str) -> u8 {
-    let system_id = system_id.or(match talker_id {
-        "GP" => Some(GnssSystemId::Gps),
-        "GL" => Some(GnssSystemId::Glonass),
-        "GA" => Some(GnssSystemId::Galileo),
-        "GB" | "BD" => Some(GnssSystemId::Beidou),
-        _ => None,
-    });
-    match system_id {
-        Some(GnssSystemId::Gps) => 1 << 0,
-        Some(GnssSystemId::Glonass) => 1 << 1,
-        Some(GnssSystemId::Galileo) => 1 << 2,
-        Some(GnssSystemId::Beidou) => 1 << 3,
-        None => 1 << 7,
-    }
 }
 
 fn course_or_nan(true_course: Option<f32>) -> f32 {
@@ -362,8 +263,36 @@ pub async fn gps_producer_task(_rx_pullup: Input<'static>, mut uart_gps: Uart<'s
     let mut reader = GPSReader::new();
     let sender = GPS_CHANNEL.sender();
 
+    if let Err(e) = configure_nmea_messages(&mut uart_gps).await {
+        error!("failed to configure GPS: {}", e);
+    }
     info!("waiting for GPS signal from satellites...");
     loop {
         reader.read_and_produce(&mut uart_gps, sender).await;
     }
+}
+
+async fn configure_nmea_messages<U: embedded_io_async::Write>(
+    uart: &mut U,
+) -> Result<(), U::Error> {
+    trace!("setting GPS module...");
+    // wait for the NEO-6M to stabilize after powering on
+    Timer::after(Duration::from_millis(500)).await;
+
+    // disables GLL, GSA, GSV and VTG on UART2 ports
+    // keeps only RMC and GGA active (1 Hz by default)
+    let cmds: [&[u8]; 4] = [
+        b"$PUBX,40,GLL,0,0,0,0,0,0*5C\r\n",
+        b"$PUBX,40,GSA,0,0,0,0,0,0*4E\r\n",
+        b"$PUBX,40,GSV,0,0,0,0,0,0*59\r\n",
+        b"$PUBX,40,VTG,0,0,0,0,0,0*5E\r\n",
+    ];
+
+    for cmd in cmds {
+        uart.write_all(cmd).await?;
+        uart.flush().await?;
+        Timer::after(Duration::from_millis(50)).await;
+    }
+    info!("GPS module configured!");
+    Ok(())
 }
